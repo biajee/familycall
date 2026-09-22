@@ -207,6 +207,34 @@ and `PageView` rows — same shape family as ConfirmPO's, minus anything
 PO-specific (no AI usage, no format readers, no leads — none of that
 applies here).
 
+## SEO
+
+`metadataBase` comes from `APP_URL` — without it every canonical and Open
+Graph url resolves relative and is worthless. The root layout sets a title
+template (`"%s · FamilyCall"`), keywords, Open Graph and Twitter cards.
+`app/robots.ts` and `app/sitemap.ts` cover the single public page (the
+marketing homepage), which also carries a JSON-LD `SoftwareApplication`
+block with the Free/Family/Family Plus offers — kept in step with
+`lib/plan.ts` by hand, like the pricing copy.
+
+The homepage sets its title with `title: { absolute: ... }` so the
+layout's suffix isn't appended to a title that already says FamilyCall.
+The layout deliberately sets no `alternates.canonical`, since a layout
+canonical is inherited by every page that doesn't override it.
+
+⚠️ **`robots.txt` and `sitemap.xml` are generated at BUILD time** and bake
+in the `APP_URL` the build saw. They're right in production because
+`deploy.sh` builds on the server; a build against a dev `.env` silently
+produces a sitemap of `localhost` urls.
+
+🔒 **`/rooms/<id>` must stay out of search.** Those links get shared
+between family members over whatever messaging app they already use, so
+they end up in places that get crawled. They're disallowed in `robots.ts`
+**and** carry `robots: { index: false, follow: false, nocache: true }`
+from `app/rooms/layout.tsx` — both, because a disallow only stops the
+crawl, not the indexing of a URL linked from elsewhere. `/app` and
+`/account` get the same segment-layout treatment.
+
 ## Page-view logging
 
 Identical setup to zbackroom/ConfirmPO: `src/middleware.ts` tags each

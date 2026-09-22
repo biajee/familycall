@@ -2,15 +2,44 @@ import Link from "next/link";
 import { zbackroomBillingUrl } from "@/lib/auth";
 import { PLANS, PLAN_ORDER, formatPrice } from "@/lib/plan";
 
+const APP_URL = process.env.APP_URL || "https://familycall.zbackroom.com";
+
+const DESCRIPTION =
+  "One-to-one video calls with live captions in Mandarin and English, shown large on both screens, so a hard-of-hearing family member can read every word.";
+
+const PAGE_TITLE = "FamilyCall — video calls your hard-of-hearing parents can follow";
+
+// `absolute` bypasses the layout's "%s · FamilyCall" template — this title
+// already names the product, and the suffix would just repeat it.
 export const metadata = {
-  title: "FamilyCall — video calls your hard-of-hearing parents can follow",
-  description:
-    "One-to-one video calls with live captions in Mandarin and English, shown large on both screens, so a hard-of-hearing family member can read every word.",
+  title: { absolute: PAGE_TITLE },
+  description: DESCRIPTION,
+  alternates: { canonical: "/" },
+  openGraph: { url: "/", title: PAGE_TITLE, description: DESCRIPTION },
+};
+
+// Structured data so a search engine can read the product and its prices
+// without parsing the page. Kept in step with lib/plan.ts and zbackroom's
+// catalog by hand — the same arrangement as the pricing copy below.
+const JSON_LD = {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  name: "FamilyCall",
+  applicationCategory: "CommunicationApplication",
+  operatingSystem: "Any",
+  url: APP_URL,
+  description: DESCRIPTION,
+  offers: [
+    { "@type": "Offer", name: "Free", price: "0", priceCurrency: "USD" },
+    { "@type": "Offer", name: "Family", price: "5", priceCurrency: "USD", priceSpecification: { "@type": "UnitPriceSpecification", price: "5", priceCurrency: "USD", unitText: "MONTH" } },
+    { "@type": "Offer", name: "Family Plus", price: "12", priceCurrency: "USD", priceSpecification: { "@type": "UnitPriceSpecification", price: "12", priceCurrency: "USD", unitText: "MONTH" } },
+  ],
 };
 
 export default function MarketingPage() {
   return (
     <main>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: JSON.stringify(JSON_LD) }} />
       <div className="container" style={{ display: "flex", justifyContent: "flex-end", paddingTop: 16 }}>
         <Link href="/app" className="button-secondary">
           My Rooms
