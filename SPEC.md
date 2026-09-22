@@ -214,6 +214,19 @@ request with `x-pathname`/`x-method` (Prisma isn't available in Edge
 middleware), `lib/pageview.ts: logPageView()` (called from the root
 layout, Node runtime) writes the `PageView` row, GET-only, never throws.
 
+The same middleware first applies the suite-wide **IP blocklist**
+(`src/lib/blocklist.ts`, an identical copy in every app): a blocked
+address gets a plain `403` for everything, pages and API alike, which is
+why the matcher now covers `/api` too (API routes never render the
+layout, so they still aren't counted as page views). The list is
+maintained on zbackroom's `/admin` — there's a "block" control beside
+every IP in this app's logs and page views there — and fetched from
+`<ZBACKROOM_URL>/api/internal/blocked-ips` with the shared secret, cached
+30 s per process, failing open if zbackroom is unreachable.
+`lib/ip.ts` reads `X-Real-IP` before `X-Forwarded-For`, since nginx
+overwrites the former but only appends to the latter. Rationale in
+zbackroom's SPEC.md, "IP blocklist".
+
 ## UI
 
 Same `site-header`/`wrap`/`wordmark` CSS structure as zbackroom/ConfirmPO
