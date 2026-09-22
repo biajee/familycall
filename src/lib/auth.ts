@@ -10,27 +10,31 @@ function zbackroomUrl(): string {
   return process.env.ZBACKROOM_URL || "https://zbackroom.com";
 }
 
-function appUrl(): string {
-  return process.env.APP_URL || "http://localhost:3003";
+// Where zbackroom should send the person afterwards, as two parts: this
+// app's id — zbackroom looks the host up in its own table, the request
+// never names one — and a path within this app, e.g. "/app". A
+// user-supplied URL used to travel here instead, and was an open redirect;
+// see zbackroom's SPEC.md, "Destinations".
+const APP_ID = "familycall";
+
+function destination(path: string): string {
+  return `app=${APP_ID}&path=${encodeURIComponent(path)}`;
 }
 
-// `next` is a path within FamilyCall (e.g. "/app") — turned into an
-// absolute URL since zbackroom.com's own redirect defaults are relative to
-// ITS domain, not ours.
-export function zbackroomLoginUrl(next: string): string {
-  return `${zbackroomUrl()}/login?next=${encodeURIComponent(`${appUrl()}${next}`)}`;
+export function zbackroomLoginUrl(path: string): string {
+  return `${zbackroomUrl()}/login?${destination(path)}`;
 }
 
-export function zbackroomSignupUrl(next: string): string {
-  return `${zbackroomUrl()}/signup?next=${encodeURIComponent(`${appUrl()}${next}`)}`;
+export function zbackroomSignupUrl(path: string): string {
+  return `${zbackroomUrl()}/signup?${destination(path)}`;
 }
 
 export function zbackroomAccountUrl(): string {
   return `${zbackroomUrl()}/account`;
 }
 
-export function zbackroomLogoutUrl(next: string): string {
-  return `${zbackroomUrl()}/api/auth/logout?next=${encodeURIComponent(`${appUrl()}${next}`)}`;
+export function zbackroomLogoutUrl(path: string): string {
+  return `${zbackroomUrl()}/api/auth/logout?${destination(path)}`;
 }
 
 // Billing lives at zbackroom.com. Each app has its own subscription there;
