@@ -51,7 +51,26 @@ button { font: inherit; cursor: pointer; }
    captions and controls are translucent overlays stacked at the bottom. */
 #call { padding: 0; position: relative; }
 #videos { position: absolute; inset: 0; background: #000; }
-#remoteVideo { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
+/* One tile per other person. Portrait phones stack them, landscape puts them side by side. */
+#remotes { position: absolute; inset: 0; display: grid; gap: 2px; grid-template-columns: 1fr; grid-auto-rows: 1fr; }
+#remotes[data-n="3"], #remotes[data-n="4"], #remotes[data-n="5"], #remotes[data-n="6"] { grid-template-columns: 1fr 1fr; }
+#remotes[data-n="3"] .tile:first-child, #remotes[data-n="5"] .tile:first-child { grid-column: span 2; }
+@media (orientation: landscape) {
+  #remotes[data-n="2"] { grid-template-columns: 1fr 1fr; }
+  #remotes[data-n="5"], #remotes[data-n="6"] { grid-template-columns: 1fr 1fr 1fr; }
+  #remotes[data-n="5"] .tile:first-child { grid-column: auto; }
+}
+#remotes[data-n="7"], #remotes[data-n="8"], #remotes[data-n="9"],
+#remotes[data-n="10"], #remotes[data-n="11"], #remotes[data-n="12"] { grid-template-columns: repeat(3, 1fr); }
+.tile { position: relative; min-height: 0; min-width: 0; background: #000; overflow: hidden; }
+.tile video { width: 100%; height: 100%; object-fit: cover; display: block; background: #000; }
+.tile-name {
+  position: absolute; left: 6px; top: 6px; max-width: calc(100% - 12px);
+  padding: 2px 8px; border-radius: 8px; background: #000000a0; color: #fff; font-size: 16px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+#remotes[data-n="1"] .tile-name { display: none; } /* 1:1 call: looks as it always did */
+.tile.pending video { opacity: 0.5; }
 #localVideo {
   position: absolute; right: 10px; top: max(10px, env(safe-area-inset-top)); width: 26%; aspect-ratio: 3 / 4;
   object-fit: cover; border-radius: 10px; border: 1px solid #ffffff66; background: #222;
@@ -87,6 +106,13 @@ video.mirror { transform: scaleX(-1); }
 .cap .txt { word-break: break-word; min-width: 0; }
 .cap-peer { margin-right: 15%; }
 .cap-peer .txt { color: #ffd54f; } /* the other side: yellow */
+.cap-c1 .txt { color: #7dd3fc; }   /* group calls: one colour per person */
+.cap-c2 .txt { color: #f9a8d4; }
+.cap-c3 .txt { color: #86efac; }
+.cap-c4 .txt { color: #fdba74; }
+.cap .who { flex: none; align-self: flex-start; font-size: 0.55em; font-weight: 700; opacity: 0.9; padding-top: 0.25em; }
+.cap-c0 .who { color: #ffd54f; } .cap-c1 .who { color: #7dd3fc; } .cap-c2 .who { color: #f9a8d4; }
+.cap-c3 .who { color: #86efac; } .cap-c4 .who { color: #fdba74; }
 .cap-self { align-self: flex-end; margin-left: 15%; }
 .cap-self .txt { color: #fff; }    /* me: white */
 .cap .del {

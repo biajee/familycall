@@ -21,3 +21,12 @@ export function buildCallLink(slug: string, participant: RoomParticipant): strin
   if (participant.font && participant.font !== 30) params.set("font", String(participant.font));
   return `${callServerUrl()}/?${params.toString()}`;
 }
+
+// A link for anyone beyond the room's two named participants (group calls:
+// the call server takes up to MAX_PEERS phones per room). It carries no name,
+// so the call server assigns one, and simple mode makes joining one tap —
+// the same shape as the call screen's own "copy room link" button.
+export function buildGuestLink(slug: string): string {
+  const params = new URLSearchParams({ room: slug, simple: "1" });
+  return `${callServerUrl()}/?${params.toString()}`;
+}

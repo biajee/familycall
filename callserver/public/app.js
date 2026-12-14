@@ -17,7 +17,7 @@ const ui = {
   quickJoin: $('#quickJoin'),
   quickSettings: $('#quickSettings'),
   quickInfo: $('#quickInfo'),
-  remoteVideo: $('#remoteVideo'),
+  remotes: $('#remotes'),
   localVideo: $('#localVideo'),
   status: $('#callStatus'),
   captions: $('#captions'),
@@ -53,22 +53,21 @@ const PROVIDER_LABELS = { openai: 'OpenAI', deepgram: 'Deepgram', xfyun: '讯飞
 const state = {
   inCall: false,
   signaling: null,
-  call: null,
   capture: null,
   audioCtx: null,
   localStream: null,
   me: null,
-  polite: false,
   iceServers: [],
   stt: null,
-  peer: null,
+  // Everyone else in the room, by id: { info, call, stream, connectionState, tile }.
+  // Each one has its own RTCPeerConnection (full mesh).
+  peers: new Map(),
   muted: false,
   camOff: false,
   facing: 'user',
-  remoteStream: null,
-  swapped: false, // small window tapped: local video in the big window, remote in the small one
+  swapped: false, // small window tapped (1:1 calls only): local video in the big window, remote in the small one
   wakeLock: null,
-  connectionState: 'new',
+  connectionState: 'new', // 'connected' once every peer connection is connected
   sttOk: null,
   sttOff: false, // my transcription is currently off (by me or by the other side)
   sttProviders: [],
@@ -346,25 +345,70 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && state.inCall && !state.wakeLock) requestWakeLock();
 });
 
-/* ---------- video windows: swap on tap, drag the small one ---------- */
+/* ---------- video windows: one tile per person, swap on tap, drag the small one ---------- */
 
-// Both <video> elements are fixed in the layout (big / small); which stream
-// each shows depends on state.swapped. The element showing the local camera
-// stays muted (no echo) and mirrored when the front camera is used.
+// The remote side is a grid of tiles, one per other person (a single
+// placeholder tile while waiting alone). The small draggable window shows our
+// own camera. In a 1:1 call a tap swaps the two, as before; with more people
+// the swap is off. The element showing the local camera stays muted (no echo)
+// and mirrored when the front camera is used.
+let emptyTile = null;
+
+function makeTile() {
+  const tile = document.createElement('div');
+  tile.className = 'tile';
+  const video = document.createElement('video');
+  video.autoplay = true;
+  video.playsInline = true;
+  video.setAttribute('playsinline', '');
+  const label = document.createElement('span');
+  label.className = 'tile-name';
+  tile.append(video, label);
+  return { tile, video, label };
+}
+
+function syncTiles() {
+  const entries = [...state.peers.values()];
+  for (const e of entries) {
+    if (!e.tile) e.tile = makeTile();
+    const connected = e.connectionState === 'connected';
+    e.tile.label.textContent = connected ? e.info.name : `${e.info.name} · ${T.connecting}`;
+    e.tile.tile.classList.toggle('pending', !connected);
+  }
+  const want = entries.length
+    ? entries.map((e) => e.tile.tile)
+    : [(emptyTile ||= makeTile()).tile];
+  const have = [...ui.remotes.children];
+  if (want.length !== have.length || want.some((t, i) => t !== have[i])) ui.remotes.replaceChildren(...want);
+  ui.remotes.dataset.n = String(want.length);
+}
+
+function setVideo(el, stream, isLocal) {
+  if (el.srcObject !== stream) el.srcObject = stream;
+  el.muted = isLocal;
+  el.classList.toggle('mirror', isLocal && state.facing === 'user');
+  if (stream) el.play().catch(() => { if (!isLocal) toast(T.tapToPlay, 6000); });
+}
+
 function applyVideoLayout() {
-  const localEl = state.swapped ? ui.remoteVideo : ui.localVideo;
-  const remoteEl = state.swapped ? ui.localVideo : ui.remoteVideo;
-  if (localEl.srcObject !== state.localStream) localEl.srcObject = state.localStream;
-  if (remoteEl.srcObject !== state.remoteStream) remoteEl.srcObject = state.remoteStream;
-  localEl.muted = true;
-  remoteEl.muted = false;
-  localEl.classList.toggle('mirror', state.facing === 'user');
-  remoteEl.classList.remove('mirror');
-  if (state.remoteStream) remoteEl.play().catch(() => toast(T.tapToPlay, 6000));
-  if (state.localStream) localEl.play().catch(() => {});
+  syncTiles();
+  const entries = [...state.peers.values()];
+  if (entries.length > 1) state.swapped = false;
+  const bigVideo = entries.length ? entries[0].tile.video : emptyTile.video;
+  for (const e of entries.slice(1)) setVideo(e.tile.video, e.stream, false);
+  const remote = entries[0]?.stream || null;
+  if (state.swapped) {
+    setVideo(bigVideo, state.localStream, true);
+    setVideo(ui.localVideo, remote, false);
+  } else {
+    setVideo(bigVideo, remote, false);
+    setVideo(ui.localVideo, state.localStream, true);
+  }
+  captions.showNames = entries.length > 1;
 }
 
 function swapVideos() {
+  if (state.peers.size > 1) return;
   state.swapped = !state.swapped;
   applyVideoLayout();
 }
@@ -416,7 +460,6 @@ async function joinCall() {
   state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
   captions.clear();
   setSttStatus(null);
-  state.remoteStream = null;
   applyVideoLayout();
   show(ui.call);
   setStatus(T.gettingMedia);
@@ -444,7 +487,7 @@ async function joinCall() {
   sig.onclose = () => {
     if (!state.inCall) return;
     setStatus(T.reconnecting);
-    teardownPeer();
+    teardownPeers();
   };
   sig.onfail = () => toast(T.wsError, 8000);
   sig.onmessage = handleMessage;
@@ -456,28 +499,32 @@ function handleMessage(msg) {
   switch (msg.type) {
     case 'joined':
       state.me = msg.id;
-      state.polite = msg.polite;
       state.iceServers = msg.iceServers || [];
       state.stt = msg.stt;
       state.sttProviders = msg.sttProviders || [];
       captions.setSelf(msg.id);
       applySttInfo(msg.stt);
       if (msg.stt.autoLang === false && profile.lang === 'auto') toast(T.noAutoLang, 6000);
-      if (msg.peers && msg.peers[0]) onPeerJoined(msg.peers[0], msg.polite);
-      else setStatus(T.waitingPeer);
+      // We are the newcomer: polite towards everyone already here.
+      for (const p of msg.peers || []) addPeer(p, msg.polite);
+      updateCallStatus();
       break;
     case 'peer-joined':
-      onPeerJoined(msg.peer, msg.polite);
+      addPeer(msg.peer, msg.polite);
+      if (state.peers.size > 1) toast(T.personJoined(msg.peer.name));
       break;
-    case 'peer-updated':
-      if (state.peer && msg.peer.id === state.peer.id) state.peer = msg.peer;
+    case 'peer-updated': {
+      const entry = state.peers.get(msg.peer.id);
+      if (entry) entry.info = msg.peer;
+      syncTiles();
       updateSttButtons();
       break;
+    }
     case 'peer-left':
-      if (state.peer && msg.id === state.peer.id) onPeerLeft();
+      onPeerLeft(msg.id);
       break;
     case 'signal':
-      if (state.call && state.peer && msg.from === state.peer.id) state.call.handleSignal(msg.data);
+      state.peers.get(msg.from)?.call.handleSignal(msg.data);
       break;
     case 'caption':
       captions.update(msg);
@@ -488,7 +535,12 @@ function handleMessage(msg) {
     case 'stt-info':
       // Provider switched server-side (or captions turned off): re-capture as needed.
       applySttInfo(msg.stt);
-      if (msg.by === 'peer') toast(msg.stt.name === 'off' ? T.captionsOffByPeer : T.captionsOnByPeer, 5000);
+      if (msg.by === 'peer') {
+        const off = msg.stt.name === 'off';
+        toast(msg.byName && state.peers.size > 1
+          ? (off ? T.captionsOffByName(msg.byName) : T.captionsOnByName(msg.byName))
+          : (off ? T.captionsOffByPeer : T.captionsOnByPeer), 5000);
+      }
       break;
     case 'error':
       console.warn('server error', msg);
@@ -504,59 +556,99 @@ function handleMessage(msg) {
   }
 }
 
-function onPeerJoined(peer, polite) {
-  state.peer = peer;
-  state.polite = polite;
-  updateSttButtons();
-  teardownPeer();
-  setStatus(T.connecting);
-  state.call = new Call({
+// Every copy of our video shares one upload: about 2.4 Mbps in total, at
+// least 300 kbps (a readable face) and at most 2 Mbps per person.
+function videoKbpsFor(n) {
+  return Math.min(2000, Math.max(300, Math.round(2400 / Math.max(1, n))));
+}
+
+function retuneBitrates() {
+  const kbps = videoKbpsFor(state.peers.size);
+  for (const e of state.peers.values()) e.call.setMaxVideoKbps(kbps);
+}
+
+function addPeer(info, polite) {
+  removePeer(info.id);
+  const entry = { info, call: null, stream: null, connectionState: 'new', tile: null };
+  entry.call = new Call({
     polite,
+    initiator: polite, // the newcomer (polite) opens each pair's negotiation
     iceServers: state.iceServers,
     localStream: state.localStream,
-    sendSignal: (data) => state.signaling.send({ type: 'signal', to: peer.id, data }),
+    maxVideoKbps: videoKbpsFor(state.peers.size + 1),
+    sendSignal: (data) => state.signaling?.send({ type: 'signal', to: info.id, data }),
     onRemoteStream: (stream) => {
-      if (state.remoteStream !== stream) {
-        state.remoteStream = stream;
+      if (entry.stream !== stream) {
+        entry.stream = stream;
         applyVideoLayout();
       }
     },
     onConnectionState: (s) => {
-      state.connectionState = s;
-      if (s === 'connected') setStatus('');
-      else if (s === 'disconnected') setStatus(T.reconnecting);
-      else if (s === 'failed') {
-        // Full re-join: the server tells the other side to rebuild its connection too.
+      entry.connectionState = s;
+      if (s === 'failed') {
+        // Full re-join: the server tells everyone else to rebuild their connection to us too.
         setStatus(T.reconnecting);
-        state.signaling.reconnect();
+        state.signaling?.reconnect();
+        return;
       }
+      syncTiles();
+      updateCallStatus();
     },
   });
-}
-
-function onPeerLeft() {
-  teardownPeer();
-  state.peer = null;
-  updateSttButtons();
-  setStatus(`${T.peerLeft} · ${T.waitingPeer}`);
-}
-
-function teardownPeer() {
-  if (state.call) {
-    state.call.close();
-    state.call = null;
-  }
-  state.connectionState = 'new';
-  state.remoteStream = null;
+  state.peers.set(info.id, entry);
+  retuneBitrates();
   applyVideoLayout();
+  updateCallStatus();
+  updateSttButtons();
+}
+
+function removePeer(id) {
+  const entry = state.peers.get(id);
+  if (!entry) return null;
+  entry.call.close();
+  state.peers.delete(id);
+  return entry;
+}
+
+function onPeerLeft(id) {
+  const entry = removePeer(id);
+  if (!entry) return;
+  retuneBitrates();
+  applyVideoLayout();
+  updateSttButtons();
+  if (state.peers.size === 0) {
+    state.connectionState = 'new';
+    setStatus(`${T.peerLeft} · ${T.waitingPeer}`);
+  } else {
+    toast(T.personLeft(entry.info.name));
+    updateCallStatus();
+  }
+}
+
+function teardownPeers() {
+  for (const id of [...state.peers.keys()]) removePeer(id);
+  state.connectionState = 'new';
+  applyVideoLayout();
+  updateSttButtons();
+}
+
+// The centre status line speaks for the whole call; with several people each
+// tile also says "connecting" until its own connection is up.
+function updateCallStatus() {
+  const states = [...state.peers.values()].map((e) => e.connectionState);
+  state.connectionState = states.length && states.every((s) => s === 'connected') ? 'connected' : 'new';
+  if (!states.length) setStatus(T.waitingPeer);
+  else if (states.some((s) => s === 'connected')) setStatus('');
+  else if (states.some((s) => s === 'disconnected')) setStatus(T.reconnecting);
+  else setStatus(T.connecting);
 }
 
 function updateSttButtons() {
   ui.btnMyStt.classList.toggle('active', state.sttOff);
   ui.btnMyStt.textContent = state.sttOff ? '💬' : '💬';
-  const peerOff = !!state.peer && state.peer.captions === false;
-  ui.btnPeerStt.disabled = !state.peer;
-  ui.btnPeerStt.classList.toggle('active', peerOff);
+  const others = [...state.peers.values()].map((e) => e.info);
+  ui.btnPeerStt.disabled = !others.length;
+  ui.btnPeerStt.classList.toggle('active', others.length > 0 && others.every((p) => p.captions === false));
 }
 
 function applySttInfo(info) {
@@ -603,15 +695,13 @@ function leaveCall() {
     state.signaling.close();
     state.signaling = null;
   }
-  teardownPeer();
-  state.peer = null;
+  teardownPeers();
   if (state.capture) {
     state.capture.stop();
     state.capture = null;
   }
   for (const t of state.localStream?.getTracks() || []) t.stop();
   state.localStream = null;
-  state.remoteStream = null;
   state.swapped = false;
   applyVideoLayout();
   state.audioCtx?.close().catch(() => {});
@@ -727,10 +817,11 @@ ui.btnFlip.addEventListener('click', async () => {
     state.localStream.removeTrack(old);
     old.stop();
     state.localStream.addTrack(track);
-    const localEl = state.swapped ? ui.remoteVideo : ui.localVideo;
-    localEl.srcObject = null; // re-attach so the element picks up the new track
+    for (const v of document.querySelectorAll('#videos video')) {
+      if (v.srcObject === state.localStream) v.srcObject = null; // re-attach so the element picks up the new track
+    }
     applyVideoLayout();
-    await state.call?.replaceVideoTrack(track);
+    await Promise.all([...state.peers.values()].map((e) => e.call.replaceVideoTrack(track)));
   } catch (err) {
     console.warn('camera switch failed', err);
     state.facing = state.facing === 'user' ? 'environment' : 'user';
@@ -757,11 +848,14 @@ ui.btnMyStt.addEventListener('click', () => {
   state.signaling?.send({ type: 'update', stt: profile.stt });
   toast(state.sttOff ? T.myCaptionsOn : T.myCaptionsOff);
 });
+// With several people this switches everyone else's at once: off if anyone's is on.
 ui.btnPeerStt.addEventListener('click', () => {
-  if (!state.peer) return;
-  const off = state.peer.captions !== false; // currently on -> turn off
+  const others = [...state.peers.values()].map((e) => e.info);
+  if (!others.length) return;
+  const off = others.some((p) => p.captions !== false);
   state.signaling?.send({ type: 'peer-stt', off });
-  toast(off ? T.peerCaptionsOff : T.peerCaptionsOn);
+  if (others.length > 1) toast(off ? T.othersCaptionsOff : T.othersCaptionsOn);
+  else toast(off ? T.peerCaptionsOff : T.peerCaptionsOn);
 });
 ui.btnFontDown.addEventListener('click', () => changeFont(-4));
 
@@ -813,9 +907,8 @@ ui.selLang.addEventListener('change', () => {
 });
 
 // Tapping the video area retries playback (browsers may block un-gestured audio playback).
-ui.remoteVideo.addEventListener('click', () => {
-  ui.remoteVideo.play().catch(() => {});
-  ui.localVideo.play().catch(() => {});
+ui.remotes.addEventListener('click', () => {
+  for (const v of document.querySelectorAll('#videos video')) v.play().catch(() => {});
 });
 
 window.addEventListener('pagehide', () => {

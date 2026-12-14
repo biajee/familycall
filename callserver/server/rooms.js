@@ -1,10 +1,14 @@
 /** Room bookkeeping. Pure logic, no I/O, so it is unit-testable. */
-export const MAX_PEERS = 2;
+// Phones form a full mesh (each one sends its video to every other one), so
+// upload grows with every participant; six is about what a phone on a
+// cross-border link can carry with the per-peer bitrate cap in public/app.js.
+export const MAX_PEERS = 6;
 export const LANGS = ['zh-CN', 'en-US', 'auto'];
 
 export class Rooms {
-  constructor() {
+  constructor(maxPeers = MAX_PEERS) {
     this.rooms = new Map();
+    this.maxPeers = maxPeers;
   }
 
   get(roomId) {
@@ -19,9 +23,10 @@ export class Rooms {
       this.rooms.set(roomId, room);
     }
     if (room.peers.has(peer.id)) return { ok: false, code: 'already_joined' };
-    if (room.peers.size >= MAX_PEERS) return { ok: false, code: 'room_full' };
-    // Perfect negotiation: the peer that was already in the room is "impolite",
-    // every later joiner is "polite". This keeps the roles distinct at all times.
+    if (room.peers.size >= this.maxPeers) return { ok: false, code: 'room_full' };
+    // Perfect negotiation runs per pair of phones: in every pair the one that
+    // was already in the room is "impolite" and the newcomer is "polite", so
+    // the roles of a pair are always distinct.
     peer.polite = room.peers.size > 0;
     peer.joinedAt = Date.now();
     room.peers.set(peer.id, peer);

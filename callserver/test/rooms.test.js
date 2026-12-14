@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Rooms, sanitizeName, sanitizeRoom, sanitizeLang, MAX_PEERS } from '../server/rooms.js';
 
-test('two peers can join, the third is rejected', () => {
-  const rooms = new Rooms();
+test('peers join up to the limit, then the room is full', () => {
+  const rooms = new Rooms(3);
   const a = { id: 'a' };
   const b = { id: 'b' };
   const c = { id: 'c' };
@@ -13,12 +13,23 @@ test('two peers can join, the third is rejected', () => {
   assert.deepEqual(ra.others, []);
   const rb = rooms.join('fam', b);
   assert.equal(rb.ok, true);
-  assert.equal(b.polite, true, 'second joiner is polite');
+  assert.equal(b.polite, true, 'later joiners are polite');
   assert.deepEqual(rb.others.map((p) => p.id), ['a']);
   const rc = rooms.join('fam', c);
-  assert.equal(rc.ok, false);
-  assert.equal(rc.code, 'room_full');
-  assert.equal(rooms.members('fam').length, MAX_PEERS);
+  assert.equal(rc.ok, true);
+  assert.equal(c.polite, true);
+  assert.deepEqual(rc.others.map((p) => p.id), ['a', 'b'], 'a newcomer learns about everyone already there');
+  const rd = rooms.join('fam', { id: 'd' });
+  assert.equal(rd.ok, false);
+  assert.equal(rd.code, 'room_full');
+  assert.equal(rooms.members('fam').length, 3);
+});
+
+test('the default limit is MAX_PEERS', () => {
+  const rooms = new Rooms();
+  for (let i = 0; i < MAX_PEERS; i++) assert.equal(rooms.join('big', { id: `p${i}` }).ok, true);
+  assert.equal(rooms.join('big', { id: 'one-too-many' }).code, 'room_full');
+  assert.ok(MAX_PEERS > 2, 'group calls are allowed');
 });
 
 test('leaving frees the slot and empty rooms are deleted', () => {

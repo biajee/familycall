@@ -1,7 +1,7 @@
 /**
  * End-to-end test: two headless Chrome "phones" (separate browser contexts, fake camera + mic)
  * join the same room, establish a WebRTC call, exchange captions via the mock transcriber,
- * hang up and re-join. Needs puppeteer, a devDependency of this project (npm install).
+ * hang up and re-join; then a three-phone group call. Needs puppeteer, a devDependency of this project (npm install).
  */
 import puppeteer from 'puppeteer';
 import { resolve, dirname } from 'node:path';
@@ -65,11 +65,11 @@ try {
   await Promise.all([waitConnected(a, 'A'), waitConnected(b, 'B')]);
 
   await a.waitForFunction(() => {
-    const v = document.getElementById('remoteVideo');
+    const v = document.querySelector('#remotes .tile video');
     return v.videoWidth > 0 && v.readyState >= 2;
   }, { timeout: 15000 });
   const dims = await a.evaluate(() => {
-    const v = document.getElementById('remoteVideo');
+    const v = document.querySelector('#remotes .tile video');
     return `${v.videoWidth}x${v.videoHeight}`;
   });
   console.log(`A: receiving remote video ${dims}`);
@@ -143,9 +143,9 @@ try {
   await a.click('#localVideo');
   const swapped = await a.evaluate(() => {
     const s = window.__familycall.state;
-    return s.swapped && document.getElementById('remoteVideo').srcObject === s.localStream
-      && document.getElementById('localVideo').srcObject === s.remoteStream
-      && document.getElementById('remoteVideo').muted === true && document.getElementById('localVideo').muted === false;
+    return s.swapped && document.querySelector('#remotes .tile video').srcObject === s.localStream
+      && document.getElementById('localVideo').srcObject === [...s.peers.values()][0].stream
+      && document.querySelector('#remotes .tile video').muted === true && document.getElementById('localVideo').muted === false;
   });
   if (!swapped) fail('tapping the small window should swap the videos');
   await a.mouse.move(smallBox.x + smallBox.width / 2, smallBox.y + smallBox.height / 2);
@@ -157,7 +157,7 @@ try {
   const stillSwapped = await a.evaluate(() => window.__familycall.state.swapped);
   if (!stillSwapped) fail('a drag must not count as a tap');
   await a.click('#localVideo');
-  const restored = await a.evaluate(() => !window.__familycall.state.swapped && document.getElementById('remoteVideo').srcObject === window.__familycall.state.remoteStream);
+  const restored = await a.evaluate(() => !window.__familycall.state.swapped && document.querySelector('#remotes .tile video').srcObject === [...window.__familycall.state.peers.values()][0].stream);
   if (!restored) fail('second tap should swap the videos back');
   console.log(`A: small window swap + drag OK (moved to ${Math.round(dragged.x)},${Math.round(dragged.y)})`);
   await a.screenshot({ path: `${artifacts}/phone-a-pip.png` });
@@ -181,7 +181,7 @@ try {
   await b.waitForFunction(() => window.__familycall.state.stt?.name === 'mock' && window.__familycall.state.capture !== null, { timeout: 5000 });
   await a.click('#btnMyStt');
   await a.waitForFunction(() => window.__familycall.state.sttOff && window.__familycall.state.capture === null, { timeout: 5000 });
-  await b.waitForFunction(() => window.__familycall.state.peer?.captions === false, { timeout: 5000 });
+  await b.waitForFunction(() => [...window.__familycall.state.peers.values()][0]?.info.captions === false, { timeout: 5000 });
   await a.click('#btnMyStt');
   await a.waitForFunction(() => !window.__familycall.state.sttOff && window.__familycall.state.capture !== null, { timeout: 5000 });
   console.log('A: caption toggles for self and for the other side work');
@@ -194,7 +194,7 @@ try {
   await a.select('#selProvider', 'mock');
   await a.waitForFunction(() => window.__familycall.state.stt?.name === 'mock', { timeout: 5000 });
   await a.select('#selLang', 'zh-CN');
-  await b.waitForFunction(() => window.__familycall.state.peer?.lang === 'zh-CN', { timeout: 5000 });
+  await b.waitForFunction(() => [...window.__familycall.state.peers.values()][0]?.info.lang === 'zh-CN', { timeout: 5000 });
   console.log('A: settings panel switched provider and language');
   await a.screenshot({ path: `${artifacts}/phone-a-settings.png` });
   // Captions off: mic capture stops; choosing a provider again restarts it.
@@ -267,6 +267,43 @@ try {
   await d.click('#btnAnswer');
   await d.waitForFunction(() => window.__familycall.state.connectionState === 'connected', { timeout: 20000 });
   console.log('D: answered and connected');
+
+  // Group call: a third phone joins the same room; everyone connects to everyone.
+  const ctxF = await browser.createBrowserContext();
+  const f = await ctxF.newPage();
+  await f.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  f.on('pageerror', (err) => fail(`[F] pageerror: ${err.message}`));
+  await f.goto(`${base}/?room=e2e-ring&name=%E5%84%BF%E5%AD%90&simple=1&ui=zh`, { waitUntil: 'networkidle0' });
+  // The call is under way and has room: F's idle app is rung too.
+  await f.waitForSelector('#incoming', { visible: true, timeout: 10000 });
+  await f.click('#btnAnswer');
+  const group = [['D', d], ['E', e], ['F', f]];
+  await Promise.all(group.map(([, p]) => p.waitForFunction(() => {
+    const s = window.__familycall.state;
+    return s.peers.size === 2 && s.connectionState === 'connected';
+  }, { timeout: 20000 })));
+  for (const [label, p] of group) {
+    await p.waitForFunction(() => {
+      const vids = [...document.querySelectorAll('#remotes .tile video')];
+      return vids.length === 2 && vids.every((v) => v.videoWidth > 0 && v.readyState >= 2);
+    }, { timeout: 15000 });
+    const names = await p.$$eval('#remotes .tile-name', (els) => els.map((el) => el.textContent));
+    const n = await p.$eval('#remotes', (el) => el.dataset.n);
+    if (n !== '2' || names.length !== 2) fail(`${label}: expected 2 named tiles, got n=${n} ${JSON.stringify(names)}`);
+    console.log(`${label}: group call, 2 remote tiles ${JSON.stringify(names)}`);
+  }
+  // Captions from the others carry their names in a group call.
+  await f.waitForFunction(() => [...document.querySelectorAll('#captions .cap-peer .who')].some((el) => /女儿|爸爸/.test(el.textContent)), { timeout: 20000 });
+  console.log('F: group captions show who is speaking');
+  await f.screenshot({ path: `${artifacts}/phone-f-group.png` });
+  // One leaves: the other two stay connected, back to a 1:1 layout.
+  await ctxF.close();
+  for (const p of [d, e]) {
+    await p.waitForFunction(() => window.__familycall.state.peers.size === 1
+      && document.getElementById('remotes').dataset.n === '1', { timeout: 10000 });
+  }
+  console.log('F left: D and E carry on 1:1');
+
   await ctxE.close();
   await ctxD.close();
 
@@ -286,10 +323,11 @@ try {
   try {
     const dump = (page) => page.evaluate(() => {
       const s = window.__familycall.state;
-      const pc = s.call?.pc;
       return {
-        me: s.me, peer: s.peer?.id, polite: s.polite, inCall: s.inCall, connectionState: s.connectionState,
-        pc: pc && { connection: pc.connectionState, ice: pc.iceConnectionState, gathering: pc.iceGatheringState, signaling: pc.signalingState },
+        me: s.me, inCall: s.inCall, connectionState: s.connectionState,
+        peers: [...s.peers.values()].map(({ info, call }) => ({
+          id: info.id, polite: call.polite, connection: call.pc.connectionState, ice: call.pc.iceConnectionState, signaling: call.pc.signalingState,
+        })),
         status: document.getElementById('callStatus').textContent, sttOk: s.sttOk,
         ws: s.signaling?.connected,
       };

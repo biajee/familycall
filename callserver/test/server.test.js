@@ -40,8 +40,10 @@ function client() {
   });
   const next = (timeout = 3000) => new Promise((resolve, reject) => {
     if (queue.length) return resolve(queue.shift());
-    const t = setTimeout(() => reject(new Error('timeout waiting for message')), timeout);
-    waiters.push((m) => { clearTimeout(t); resolve(m); });
+    const w = (m) => { clearTimeout(t); resolve(m); };
+    // A timed-out waiter must leave the queue, or it would swallow the next message.
+    const t = setTimeout(() => { waiters.splice(waiters.indexOf(w), 1); reject(new Error('timeout waiting for message')); }, timeout);
+    waiters.push(w);
   });
   const until = async (type, timeout = 3000) => {
     for (;;) {
@@ -109,6 +111,7 @@ test('join / signal / captions / leave flow', async () => {
   assert.match(capBFinal.text, /test caption 1\.$/);
   const capA = await a.until('caption');
   assert.equal(capA.speaker, ja.id);
+  assert.equal(capA.name, '女儿', 'captions carry the speaker name for group calls');
 
   // language change restarts the transcriber with the new language
   a.send({ type: 'update', lang: 'zh-CN' });
@@ -148,20 +151,86 @@ test('join / signal / captions / leave flow', async () => {
   pu = await a.until('peer-updated');
   assert.equal(pu.peer.captions, true);
 
-  // third participant is rejected
-  const c = client();
-  await c.open;
-  c.send({ type: 'join', room: 'fam', name: 'x', lang: 'en-US', key: 'pw' });
-  const err = await c.until('error');
-  assert.equal(err.code, 'room_full');
-  c.ws.close();
-
   // leaving notifies the peer
   b.send({ type: 'leave' });
   const left = await a.until('peer-left');
   assert.equal(left.id, jb.id);
   a.ws.close();
   b.ws.close();
+});
+
+test('group call: a third phone joins, gets everyone, and everyone gets it', async () => {
+  const [a, b, c] = [client(), client(), client()];
+  await Promise.all([a.open, b.open, c.open]);
+  a.send({ type: 'join', room: 'group', name: 'A', lang: 'en-US', key: 'pw' });
+  const ja = await a.until('joined');
+  b.send({ type: 'join', room: 'group', name: 'B', lang: 'zh-CN', key: 'pw' });
+  const jb = await b.until('joined');
+  await a.until('peer-joined');
+  assert.equal(jb.maxPeers, 6);
+
+  c.send({ type: 'join', room: 'group', name: 'C', lang: 'zh-CN', key: 'pw' });
+  const jc = await c.until('joined');
+  assert.equal(jc.polite, true, 'the newcomer is polite towards everyone');
+  assert.deepEqual(jc.peers.map((p) => p.id), [ja.id, jb.id]);
+  const [pa, pb] = await Promise.all([a.until('peer-joined'), b.until('peer-joined')]);
+  assert.equal(pa.peer.id, jc.id);
+  assert.equal(pb.peer.id, jc.id);
+  assert.equal(pa.polite, false);
+  assert.equal(pb.polite, false);
+
+  // signaling is relayed pairwise
+  c.send({ type: 'signal', to: jb.id, data: { candidate: 'x' } });
+  assert.equal((await b.until('signal')).from, jc.id);
+  await assert.rejects(a.until('signal', 300), /timeout/, 'only the addressed phone gets it');
+
+  // captions reach every phone
+  const chunk = Buffer.alloc(3200);
+  for (let i = 0; i < 20; i++) b.ws.send(chunk);
+  const caps = await Promise.all([a, c].map((x) => x.until('caption')));
+  for (const cap of caps) assert.equal(cap.speaker, jb.id);
+
+  // peer-stt with an id switches one phone; everyone else learns of it
+  a.send({ type: 'peer-stt', off: true, id: jc.id });
+  const off = await c.until('stt-info');
+  assert.equal(off.stt.name, 'off');
+  assert.equal(off.byName, 'A');
+  assert.equal((await b.until('peer-updated')).peer.captions, false);
+  // without an id it applies to every other phone
+  a.send({ type: 'peer-stt', off: true });
+  assert.equal((await b.until('stt-info')).stt.name, 'off');
+  await assert.rejects(c.until('stt-info', 300), /timeout/, 'already off: nothing to change');
+
+  // one leaves, the other two carry on
+  c.ws.close();
+  assert.equal((await a.until('peer-left')).id, jc.id);
+  assert.equal((await b.until('peer-left')).id, jc.id);
+  assert.equal(app.rooms.members('group').length, 2);
+  a.ws.close();
+  b.ws.close();
+});
+
+test('a room past MAX_PEERS is full', async () => {
+  const small = createApp(loadConfig({
+    PORT: '0', HOST: '127.0.0.1', STT_PROVIDER: 'mock', LOG_LEVEL: 'silent', MAX_PEERS: '2',
+  }), { push: fakePush });
+  const port = (await small.listen()).port;
+  const join = async (name) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    await new Promise((r) => ws.once('open', r));
+    const first = new Promise((r) => ws.once('message', (d) => r(JSON.parse(d.toString()))));
+    ws.send(JSON.stringify({ type: 'join', room: 'tiny', name, lang: 'en-US' }));
+    return { ws, msg: await first };
+  };
+  const x = await join('x');
+  const y = await join('y');
+  assert.equal(x.msg.type, 'joined');
+  assert.equal(y.msg.type, 'joined');
+  const z = await join('z');
+  assert.equal(z.msg.type, 'error');
+  assert.equal(z.msg.code, 'room_full');
+  for (const c of [x, y, z]) c.ws.close();
+  await small.close();
 });
 
 test('wrong room key and bad room are rejected', async () => {
@@ -217,11 +286,19 @@ test('ringing: idle phones get ring/ring-cancel and subscribed phones get a push
   await late.until('listening');
   assert.equal((await late.until('ring')).from, '女儿');
 
-  // she gives up -> ringing stops
+  // someone answers: the others keep ringing, there is room for them too
+  const son = client();
+  await son.open;
+  son.send({ type: 'join', room: 'ring', name: '儿子', lang: 'zh-CN', key: 'pw', device: 'son-phone' });
+  await son.until('joined');
+  await assert.rejects(dad.until('ring-cancel', 300), /timeout/);
+
+  // everyone gives up -> ringing stops
+  son.send({ type: 'leave' });
   daughter.send({ type: 'leave' });
   await dad.until('ring-cancel');
   await late.until('ring-cancel');
-  dad.ws.close(); late.ws.close(); daughter.ws.close();
+  dad.ws.close(); late.ws.close(); daughter.ws.close(); son.ws.close();
 });
 
 test('socket close leaves the room', async () => {

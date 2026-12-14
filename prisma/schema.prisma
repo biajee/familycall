@@ -52,9 +52,10 @@ model Room {
   @@index([accountId])
 }
 
-// Exactly two per room, matching MAX_PEERS=2 in the call server's
-// rooms.js — this isn't a hypothetical N-participant model, just the two
-// link configs the original app's README said to "build by hand" (name,
+// Exactly two named link configs per room. The call itself takes more phones
+// (MAX_PEERS in the call server's rooms.js, 6 by default): anyone beyond these
+// two joins with the room page's generic "Anyone else" link. These are just
+// the two link configs the original app's README said to "build by hand" (name,
 // spoken language, UI language, simple mode, caption size). The shell
 // builds each participant's shareable call-server URL from these fields;
 // the call server's own URL query-param contract is unchanged.

@@ -8,6 +8,13 @@ export class Captions {
     this.lines = new Map();
     this.dead = new Set(); // keys deleted by the user; late updates must not resurrect them
     this.onCopy = null; // (text) => void, set by the app
+    this.showNames = false; // set by the app when 2+ other people are in the call
+    this.colors = new Map(); // speaker name -> palette slot, stable across reconnects
+  }
+
+  _colorOf(key) {
+    if (!this.colors.has(key)) this.colors.set(key, this.colors.size % 5);
+    return this.colors.get(key);
   }
 
   setSelf(id) {
@@ -19,6 +26,7 @@ export class Captions {
     this.el.textContent = '';
     this.lines.clear();
     this.dead.clear();
+    this.colors.clear();
   }
 
   _drop(line) {
@@ -93,15 +101,23 @@ export class Captions {
     });
   }
 
-  update({ speaker, seg, text, final }) {
+  update({ speaker, name, seg, text, final }) {
     const key = `${speaker}:${seg}`;
     if (this.dead.has(key)) return;
     let line = this.lines.get(key);
     if (!line) {
       // Direction is shown by alignment alone: incoming on the left, outgoing on the right.
       line = document.createElement('div');
-      line.className = 'cap ' + (speaker === this.self ? 'cap-self' : 'cap-peer');
+      // In a group call each other person gets their own colour and a name tag.
+      const self = speaker === this.self;
+      line.className = 'cap ' + (self ? 'cap-self' : `cap-peer cap-c${this._colorOf(name || speaker)}`);
       line.dataset.speaker = speaker;
+      if (!self && this.showNames && name) {
+        const who = document.createElement('span');
+        who.className = 'who';
+        who.textContent = name;
+        line.append(who);
+      }
       const txt = document.createElement('span');
       txt.className = 'txt';
       line.append(txt);

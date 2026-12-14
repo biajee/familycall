@@ -22,7 +22,7 @@ const HEARTBEAT_MS = 20_000;
 export function createApp(cfg, deps = {}) {
   const log = createLogger(cfg.logLevel);
   const push = deps.push || createPush(cfg, log);
-  const rooms = new Rooms();
+  const rooms = new Rooms(cfg.maxPeers);
   const stt = providerInfo(cfg);
   const sttProviders = availableProviders(cfg);
   const sttFor = (client) => client.sttChoice || cfg.sttProvider;
@@ -109,7 +109,7 @@ export function createApp(cfg, deps = {}) {
       // (e.g. xfyun's late punctuation) and it must map to the same segment.
       if (!this.client.room) return;
       broadcast(this.client.room, {
-        type: 'caption', speaker: this.client.id, seg, text, final, lang: this.client.lang,
+        type: 'caption', speaker: this.client.id, name: this.client.name, seg, text, final, lang: this.client.lang,
       });
     }
 
@@ -185,10 +185,10 @@ export function createApp(cfg, deps = {}) {
     if (typeof msg.device === 'string') client.device = msg.device.slice(0, 32);
     client.listening = roomId;
     send(client, { type: 'listening', room: roomId });
-    // Someone is already waiting alone in the room: ring right away.
-    const waiting = rooms.members(roomId);
-    if (waiting.length === 1 && waiting[0].device !== client.device) {
-      send(client, { type: 'ring', room: roomId, from: waiting[0].name });
+    // A call is waiting or under way and has room for this phone: ring right away.
+    const inRoom = rooms.members(roomId);
+    if (inRoom.length > 0 && inRoom.length < rooms.maxPeers && !inRoom.some((p) => p.device === client.device)) {
+      send(client, { type: 'ring', room: roomId, from: inRoom[0].name });
     }
   }
 
@@ -211,9 +211,10 @@ export function createApp(cfg, deps = {}) {
     client.captionSeconds = 0;
     if (captionSeconds > 0) reportCaptionUsage(cfg, log, { slug: roomId, seconds: captionSeconds });
     // A call is "connected" from the moment the room reaches 2 peers
-    // (callStartedAt, set in onJoin below) until either one leaves — report
-    // its duration to the FamilyCall shell exactly once, right here.
-    if (room?.callStartedAt) {
+    // (callStartedAt, set in onJoin below) until it drops back below 2 —
+    // with more phones, people can come and go and it is still one call.
+    // Report its duration to the FamilyCall shell exactly once, right here.
+    if (room?.callStartedAt && remaining.length < 2) {
       const startedAt = new Date(room.callStartedAt);
       const endedAt = new Date();
       reportCallUsage(cfg, log, {
@@ -245,7 +246,7 @@ export function createApp(cfg, deps = {}) {
     if (validChoice(msg.stt)) client.sttChoice = msg.stt;
     client.listening = null;
     const r = rooms.join(roomId, client);
-    if (!r.ok) return sendError(client, r.code, r.code === 'room_full' ? 'Room is full' : r.code);
+    if (!r.ok) return sendError(client, r.code, r.code === 'room_full' ? `Room is full (${rooms.maxPeers} max)` : r.code);
     client.room = roomId;
     if (r.others.length === 0) {
       // First phone in: the room's caption allowance starts here. Later
@@ -258,15 +259,15 @@ export function createApp(cfg, deps = {}) {
         room.captionLimitNotified = false;
       }
     }
-    if (r.others.length === 1) {
-      // This join brings the room to 2 peers: the call is now actually
-      // connected. rooms.js stays "pure logic, no I/O" — this timestamp is
-      // just a plain field on the room object, all I/O stays here.
+    if (r.others.length >= 1) {
+      // The room has 2+ peers: the call is now actually connected (a third
+      // joiner finds it already running). rooms.js stays "pure logic, no
+      // I/O" — this timestamp is just a plain field on the room object.
       const room = rooms.get(roomId);
-      if (room) room.callStartedAt = Date.now();
+      if (room && !room.callStartedAt) room.callStartedAt = Date.now();
     }
-    // The peer already in the room becomes impolite; every newcomer is polite (perfect negotiation).
-    for (const other of r.others) other.polite = false;
+    // Perfect negotiation is per pair: the newcomer is polite towards every
+    // phone already in the room, and each of those is impolite towards it.
     send(client, {
       type: 'joined',
       id: client.id,
@@ -276,10 +277,13 @@ export function createApp(cfg, deps = {}) {
       iceServers: buildIceServers(cfg, client.id),
       stt: sttInfoFor(client),
       sttProviders,
+      maxPeers: rooms.maxPeers,
     });
     for (const other of r.others) send(other, { type: 'peer-joined', peer: publicPeer(client), polite: false });
     if (r.others.length === 0) ringRoom(roomId, client); // first in: ring the other phone(s)
-    else cancelRing(roomId); // room is now full: stop ringing anyone else
+    // Others keep ringing while there is space, so the rest of the family can
+    // still join; a full room stops it.
+    else if (r.others.length + 1 >= rooms.maxPeers) cancelRing(roomId);
     log.info(`[${client.id}] "${client.name}" (${client.lang}) joined room "${roomId}" from ${client.ip}; peers=${r.others.length + 1}`);
   }
 
@@ -312,23 +316,28 @@ export function createApp(cfg, deps = {}) {
     if (client.room) broadcast(client.room, { type: 'peer-updated', peer: publicPeer(client) }, client);
   }
 
-  /** Either side can switch the OTHER phone's transcription off/on (e.g. the caller
-   *  hears Dad fine and does not need his speech transcribed). */
+  /** Anyone can switch OTHER phones' transcription off/on (e.g. the caller hears
+   *  Dad fine and does not need his speech transcribed). `id` picks one phone;
+   *  without it the change applies to every other phone in the room. */
   function onPeerStt(client, msg) {
     if (!client.room) return;
-    const peer = rooms.members(client.room).find((p) => p !== client);
-    if (!peer) return;
+    const others = rooms.members(client.room).filter((p) => p !== client);
+    const targets = msg.id ? others.filter((p) => p.id === msg.id) : others;
     const off = !!msg.off;
-    if (off && peer.sttChoice !== 'off') {
-      peer.sttPrev = peer.sttChoice;
-      peer.sttChoice = 'off';
-      peer.closeStt('captions turned off by peer');
-      send(peer, { type: 'stt-info', stt: sttInfoFor(peer), by: 'peer' });
-    } else if (!off && peer.sttChoice === 'off') {
-      peer.sttChoice = peer.sttPrev || '';
-      send(peer, { type: 'stt-info', stt: sttInfoFor(peer), by: 'peer' });
+    for (const peer of targets) {
+      if (off && peer.sttChoice !== 'off') {
+        peer.sttPrev = peer.sttChoice;
+        peer.sttChoice = 'off';
+        peer.closeStt('captions turned off by peer');
+        send(peer, { type: 'stt-info', stt: sttInfoFor(peer), by: 'peer', byName: client.name });
+      } else if (!off && peer.sttChoice === 'off') {
+        peer.sttChoice = peer.sttPrev || '';
+        send(peer, { type: 'stt-info', stt: sttInfoFor(peer), by: 'peer', byName: client.name });
+      } else {
+        continue;
+      }
+      broadcast(client.room, { type: 'peer-updated', peer: publicPeer(peer) }, peer);
     }
-    send(client, { type: 'peer-updated', peer: publicPeer(peer) });
   }
 
   /** The room owner's plan has no live-caption time left this month. The call itself carries on. */

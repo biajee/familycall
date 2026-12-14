@@ -4,8 +4,12 @@
  * tracks / renegotiate at any time without offer collisions.
  */
 export class Call {
-  constructor({ polite, iceServers, localStream, sendSignal, onRemoteStream, onConnectionState, maxVideoKbps = 2000 }) {
+  constructor({ polite, iceServers, localStream, sendSignal, onRemoteStream, onConnectionState, maxVideoKbps = 2000, initiator = true }) {
     this.polite = polite;
+    // Only the initiator sends the very first offer; the other side waits for it.
+    // If both offered at once, the polite side's rollback would discard the ICE
+    // candidates it had already sent, and the pair could sit at "new" forever.
+    this.initiator = initiator;
     this.sendSignal = sendSignal;
     this.makingOffer = false;
     this.ignoreOffer = false;
@@ -28,6 +32,7 @@ export class Call {
       if (candidate) this.sendSignal({ candidate });
     };
     pc.onnegotiationneeded = async () => {
+      if (!this.initiator && !pc.remoteDescription) return; // the first offer comes from the other side
       try {
         this.makingOffer = true;
         await pc.setLocalDescription();
@@ -113,6 +118,13 @@ export class Call {
         console.warn('setParameters failed', err);
       }
     }
+  }
+
+  /** Each extra participant gets its own copy of our video, so the cap per copy shrinks as the call grows. */
+  setMaxVideoKbps(kbps) {
+    if (kbps === this.maxVideoKbps) return;
+    this.maxVideoKbps = kbps;
+    if (this.pc.connectionState === 'connected') this._applyBitrate();
   }
 
   async replaceVideoTrack(track) {

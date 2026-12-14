@@ -1,8 +1,8 @@
 # stt-videocall · 家庭通话
 
-A self-hosted, one-to-one **video call app with live captions in Mandarin Chinese and English**, built for a
-family member who is hard of hearing. Everything either person says is transcribed and shown as large text on
-**both** phones, in real time.
+A self-hosted **video call app with live captions in Mandarin Chinese and English**, built for a
+family member who is hard of hearing. Everything anyone says is transcribed and shown as large text on
+**every** phone, in real time. Calls are one-to-one or a group of up to 6 phones (`MAX_PEERS`).
 
 This is the call engine behind **FamilyCall** — it lives at `callserver/` inside the
 [`familycall`](https://github.com/biajee/familycall) repo (one source of truth, full history preserved via
@@ -163,8 +163,20 @@ https://call.example.com/?room=wang-family-7h3k9q&name=爸爸&lang=zh-CN&ui=zh&s
 https://call.example.com/?room=wang-family-7h3k9q&name=女儿&lang=auto&ui=zh
 ```
 
-(Anyone else in the US household can use a third link with their own name and `lang=en-US` — but only two
-phones can be in a room at the same time.)
+Anyone else in the family can use a third link with their own name and `lang=en-US`, and join the same call:
+up to 6 phones can be in a room at once (`MAX_PEERS` in `.env`, 2–12).
+
+### Group calls
+
+Phones form a full mesh: each one sends its camera to every other phone directly (through coturn when needed),
+so no media server is involved. Each phone's video bitrate is split across the others (about 2.4 Mbps in total,
+300 kbps–2 Mbps per person), which keeps one phone's upload roughly constant as the call grows. The screen shows
+one tile per person with their name; captions from others are tagged with the speaker's name and each person
+gets their own colour. The 🗨️ button switches captions off/on for everyone else at once. With two phones it all
+looks and behaves exactly like the original one-to-one call.
+
+Caption minutes are counted per phone, so a 30-minute call with four phones sending captions uses up to
+120 caption minutes. People who don't need their speech transcribed can turn their own captions off (💬).
 
 ### Installing on the home screen
 
@@ -180,12 +192,13 @@ so Dad's icon always opens straight into the family room with the Chinese UI and
 
 ### Making a call
 
-Both tap the icon, then **开始通话 / Start call**. Whoever opens it first sees "等待对方加入…" until the other
-one joins.
+Everyone taps the icon, then **开始通话 / Start call**. Whoever opens it first sees "等待对方加入…" until someone
+else joins. Others can join (or leave) at any time while the call is going on.
 
 ### Ringing (来电提醒)
 
-Starting a call rings the other phone in two ways:
+Starting a call rings the other phones in two ways (and an idle phone keeps being offered the call while it
+is going on and has room, so a third person can still answer after the second one has):
 
 * **App open on the start screen** — it stays connected and shows a full-screen "女儿 来电 · 接听" with a ring
   tone and vibration the moment the other person taps Start.
@@ -290,14 +303,15 @@ hiccupped — see `server/familycall.js`.
 server/
   index.js        entry point (loads .env, starts the app)
   app.js          HTTP static + WebSocket: rooms, signaling relay, audio ingress, caption broadcast
-  rooms.js        room state, 2-peer limit, polite/impolite assignment for perfect negotiation
+  rooms.js        room state, peer limit (MAX_PEERS), polite/impolite assignment for perfect negotiation
   familycall.js   optional FamilyCall shell integration (room check + usage reporting)
   captionQuota.js live-caption allowance metering (pure logic)
   turn.js         TURN REST credentials (coturn use-auth-secret)
   static.js       static files + per-link web-app manifest
   stt/            transcriber providers: base.js (reconnecting WS), openai.js, deepgram.js, xfyun.js, mock.js
 public/
-  app.js          UI + call lifecycle          peer.js      RTCPeerConnection, perfect negotiation, ICE restart
+  app.js          UI + call lifecycle, one     peer.js      RTCPeerConnection per pair, perfect negotiation,
+                  tile per person (mesh)                    ICE restart
   signaling.js    reconnecting WebSocket       capture.js   mic → AudioWorklet → int16 PCM chunks
   pcm-worklet.js  worklet processor            resampler.js shared linear resampler (also unit-tested in Node)
   captions.js     caption rendering            i18n.js      zh / en strings

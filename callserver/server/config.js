@@ -46,6 +46,8 @@ export function loadConfig(env = process.env) {
     port: Number(env.PORT ?? 8080),
     logLevel: env.LOG_LEVEL || 'info',
     roomKey: env.ROOM_KEY || '',
+    // Most phones in one room (full mesh: every phone streams to every other).
+    maxPeers: Math.min(12, Math.max(2, Number(env.MAX_PEERS) || 6)),
     // FamilyCall shell app (separate Next.js app, familycall.zbackroom.com)
     // — room ownership/plan-quota checks and call-usage reporting. A
     // deliberately different secret from any zbackroom-suite

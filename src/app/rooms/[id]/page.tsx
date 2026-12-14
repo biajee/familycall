@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { getCurrentUser, zbackroomLoginUrl } from "@/lib/auth";
-import { buildCallLink } from "@/lib/rooms";
+import { buildCallLink, buildGuestLink } from "@/lib/rooms";
 import { deleteRoom } from "@/app/actions";
 import CopyButton from "@/components/CopyButton";
 
@@ -58,6 +58,16 @@ export default async function RoomPage({ params }: { params: Promise<{ id: strin
             <CopyButton text={buildCallLink(room.slug, p)} />
           </div>
         ))}
+        <div style={{ display: "flex", alignItems: "center", gap: 12, marginTop: 20 }}>
+          <div style={{ flex: 1 }}>
+            <strong>Anyone else</strong>{" "}
+            <span className="muted">
+              · for group calls (up to 6 phones) · picks a name for them and uses their phone&apos;s language
+            </span>
+            <div className="mono">{buildGuestLink(room.slug)}</div>
+          </div>
+          <CopyButton text={buildGuestLink(room.slug)} />
+        </div>
       </div>
 
       <div className="panel">

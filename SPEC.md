@@ -43,10 +43,13 @@ pinned; don't bump without checking that first).
   `Account`; `deletedAt` is a soft delete (same pattern as ConfirmPO's
   `PurchaseOrder`) so an existing call link doesn't break mid-conversation
   just because the owner removed it from their dashboard.
-- **RoomParticipant** — exactly two per room (`slot`: `"a"` | `"b"`,
-  `@@unique([roomId, slot])`), matching `MAX_PEERS = 2` in the call
-  server's `server/rooms.js`. `name`/`lang`/`ui`/`simple`/`font` are baked
-  into that participant's call link by `lib/rooms.ts: buildCallLink()`.
+- **RoomParticipant** — exactly two named links per room (`slot`: `"a"` |
+  `"b"`, `@@unique([roomId, slot])`). `name`/`lang`/`ui`/`simple`/`font`
+  are baked into that participant's call link by `lib/rooms.ts:
+  buildCallLink()`. A call can hold more phones than that (`MAX_PEERS` in the
+  call server's `server/rooms.js`, 6 by default): anyone else joins with the
+  room page's generic "Anyone else" link (`buildGuestLink()`), which carries
+  no name.
 - **CallSession** — one row per finished call, written only by
   `POST /api/internal/call-usage` (the call server reports it, this app
   never measures call time itself). **Informational only** (history on the

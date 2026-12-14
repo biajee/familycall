@@ -100,6 +100,23 @@ const quiet = (c, type, ms = 300) => c.until(type, ms).then(
   (err) => { if (err.message !== 'timeout waiting for message') throw err; },
 );
 
+test('a group call is reported once, when it drops below two phones', async () => {
+  shell.allowance = null;
+  const before = shell.callReports.filter((r) => r.slug === 'room-group').length;
+  const a = await joinRoom('room-group', 'A');
+  const b = await joinRoom('room-group', 'B');
+  const c = await joinRoom('room-group', 'C');
+  c.send({ type: 'leave' });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(shell.callReports.filter((r) => r.slug === 'room-group').length, before, 'two remain: still one call');
+  b.send({ type: 'leave' });
+  await waitFor(() => shell.callReports.filter((r) => r.slug === 'room-group').length === before + 1);
+  a.send({ type: 'leave' });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal(shell.callReports.filter((r) => r.slug === 'room-group').length, before + 1);
+  for (const x of [a, b, c]) x.ws.close();
+});
+
 test('when the allowance runs out, captions stop for both phones but the call carries on', async () => {
   shell.allowance = 2;
   const a = await joinRoom('room-one', 'Daughter');
