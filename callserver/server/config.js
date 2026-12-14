@@ -96,6 +96,9 @@ export function loadConfig(env = process.env) {
     turnSecret: env.TURN_SECRET || '',
     turnUser: env.TURN_USER || '',
     turnPass: env.TURN_PASS || '',
+    // Optional second relay (e.g. coturn at home) offered as the "home" connection choice.
+    homeTurnUrls: list(env.HOME_TURN_URLS),
+    homeTurnSecret: env.HOME_TURN_SECRET || '',
     turnTtlSec: Number(env.TURN_TTL || 12 * 3600),
   };
 }

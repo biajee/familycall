@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
-import { turnCredentials, buildIceServers } from '../server/turn.js';
+import { turnCredentials, buildIceServers, buildIceOptions } from '../server/turn.js';
 
 test('TURN REST credentials follow the coturn use-auth-secret scheme', () => {
   const now = 1_700_000_000_000;
@@ -27,4 +27,16 @@ test('buildIceServers assembles STUN + TURN entries', () => {
   assert.deepEqual(buildIceServers(staticCfg, 'x')[1], { urls: cfg.turnUrls, username: 'u', credential: 'p' });
 
   assert.deepEqual(buildIceServers({ ...cfg, stunUrls: [], turnUrls: [] }, 'x'), []);
+});
+
+test('buildIceOptions offers the home and server relays by name', () => {
+  const cfg = {
+    stunUrls: [], turnUrls: ['turns:relay.example:443?transport=tcp'], turnSecret: 'k', turnTtlSec: 60,
+    turnUser: '', turnPass: '', homeTurnUrls: ['turn:home.example:3478'], homeTurnSecret: 'h',
+  };
+  const o = buildIceOptions(cfg, 'p');
+  assert.deepEqual(o.home.urls, ['turn:home.example:3478']);
+  assert.deepEqual(o.aws.urls, cfg.turnUrls);
+  assert.notEqual(o.home.credential, o.aws.credential, 'each relay is signed with its own secret');
+  assert.equal(buildIceOptions({ ...cfg, homeTurnUrls: [], homeTurnSecret: '' }, 'p').home, null);
 });

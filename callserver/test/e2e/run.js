@@ -203,6 +203,14 @@ try {
   await a.select('#selProvider', 'mock');
   await a.waitForFunction(() => window.__familycall.state.stt?.name === 'mock' && window.__familycall.state.capture !== null, { timeout: 5000 });
   console.log('A: captions turned off and back on');
+  // Connection mode: relays this server lacks are greyed out; switching restarts ICE and the call recovers.
+  const connOpts = await a.$$eval('#selConn option', (os) => os.map((o) => `${o.value}${o.disabled ? '(off)' : ''}`));
+  if (connOpts.join() !== 'auto,direct,home(off),aws(off)') fail(`connection options wrong: ${connOpts}`);
+  await a.select('#selConn', 'direct');
+  await a.waitForFunction(() => [...window.__familycall.state.peers.values()][0].call.pc.getConfiguration().iceTransportPolicy === 'all'
+    && window.__familycall.state.connectionState === 'connected', { timeout: 15000 });
+  await a.select('#selConn', 'auto');
+  console.log('A: connection mode switch kept the call connected');
   await a.click('#btnCloseSettings');
   await a.waitForSelector('#settingsPanel', { hidden: true });
   // Tapping the provider label opens the settings too.

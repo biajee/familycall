@@ -35,6 +35,14 @@
           <option value="en">English</option>
         </select>
       </label>
+      <label><span data-i18n="connLabel">连接方式</span>
+        <select name="conn">
+          <option value="auto" data-i18n="connAuto">自动（推荐）</option>
+          <option value="direct" data-i18n="connDirect">仅直连（点对点）</option>
+          <option value="home" data-i18n="connHome">经家里服务器中转</option>
+          <option value="aws" data-i18n="connAws">经美国云服务器中转</option>
+        </select>
+      </label>
       <label class="check"><input type="checkbox" name="simple"><span data-i18n="simpleMode">简易模式</span></label>
       <button type="submit" class="primary big" data-i18n="startCall">开始通话</button>
       <button type="button" id="btnInvite" class="secondary" data-i18n="inviteCopy">复制房间链接</button>
@@ -83,6 +91,15 @@
           <option value="auto" data-i18n="autoLang">自动（中/英）</option>
         </select>
       </label>
+      <label><span data-i18n="connLabel">连接方式</span>
+        <select id="selConn">
+          <option value="auto" data-i18n="connAuto">自动（推荐）</option>
+          <option value="direct" data-i18n="connDirect">仅直连（点对点）</option>
+          <option value="home" data-i18n="connHome">经家里服务器中转</option>
+          <option value="aws" data-i18n="connAws">经美国云服务器中转</option>
+        </select>
+      </label>
+      <p id="connHint" class="hint"></p>
       <button id="btnCloseSettings" class="primary" data-i18n="done">完成</button>
     </div>
   </section>

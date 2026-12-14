@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { Rooms, publicPeer, sanitizeName, sanitizeRoom, sanitizeLang } from './rooms.js';
-import { buildIceServers } from './turn.js';
+import { buildIceServers, buildIceOptions } from './turn.js';
 import { createTranscriber, providerInfo, availableProviders } from './stt/index.js';
 import { serveStatic } from './static.js';
 import { createLogger } from './log.js';
@@ -275,6 +275,7 @@ export function createApp(cfg, deps = {}) {
       polite: client.polite,
       peers: r.others.map(publicPeer),
       iceServers: buildIceServers(cfg, client.id),
+      iceOptions: buildIceOptions(cfg, client.id),
       stt: sttInfoFor(client),
       sttProviders,
       maxPeers: rooms.maxPeers,

@@ -18,7 +18,8 @@ export class Call {
     this.disconnectTimer = null;
     this.remoteStream = new MediaStream();
 
-    const pc = new RTCPeerConnection({ iceServers, iceCandidatePoolSize: 2 });
+    // iceServers is an RTCIceServer[] or a whole config ({ iceServers, iceTransportPolicy }).
+    const pc = new RTCPeerConnection({ ...(Array.isArray(iceServers) ? { iceServers } : iceServers), iceCandidatePoolSize: 2 });
     this.pc = pc;
 
     for (const track of localStream.getTracks()) pc.addTrack(track, localStream);
@@ -130,6 +131,16 @@ export class Call {
   async replaceVideoTrack(track) {
     const sender = this.pc.getSenders().find((s) => s.track?.kind === 'video');
     if (sender) await sender.replaceTrack(track);
+  }
+
+  /** Switch connection mode mid-call: new servers/policy, then gather and try again. */
+  setIce(config) {
+    try {
+      this.pc.setConfiguration({ ...this.pc.getConfiguration(), ...config });
+      this.pc.restartIce();
+    } catch (err) {
+      console.warn('setIce failed', err);
+    }
   }
 
   get connectionState() {

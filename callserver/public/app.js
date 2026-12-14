@@ -36,6 +36,8 @@ const ui = {
   settingsPanel: $('#settingsPanel'),
   selProvider: $('#selProvider'),
   selLang: $('#selLang'),
+  selConn: $('#selConn'),
+  connHint: $('#connHint'),
   btnCloseSettings: $('#btnCloseSettings'),
   btnMyStt: $('#btnMyStt'),
   btnPeerStt: $('#btnPeerStt'),
@@ -58,6 +60,7 @@ const state = {
   localStream: null,
   me: null,
   iceServers: [],
+  iceOptions: null, // relays the server offers by name, for the "connection" setting
   stt: null,
   // Everyone else in the room, by id: { info, call, stream, connectionState, tile }.
   // Each one has its own RTCPeerConnection (full mesh).
@@ -90,11 +93,12 @@ function loadProfile() {
   // The URL defines identity (so a home-screen shortcut is enough to configure a phone);
   // localStorage keeps in-app preferences such as caption size.
   const q = new URLSearchParams(location.search);
-  for (const k of ['name', 'room', 'lang', 'ui', 'key', 'stt']) if (q.has(k)) p[k] = q.get(k).trim();
+  for (const k of ['name', 'room', 'lang', 'ui', 'key', 'stt', 'conn']) if (q.has(k)) p[k] = q.get(k).trim();
   if (q.has('simple')) p.simple = q.get('simple') === '1';
   if (q.has('font')) p.font = Number(q.get('font'));
   if (!['zh', 'en'].includes(p.ui)) p.ui = 'zh'; // Chinese by default; ?ui=en or the settings switch it
   if (!['zh-CN', 'en-US', 'auto'].includes(p.lang)) p.lang = p.ui === 'zh' ? 'zh-CN' : 'en-US';
+  if (!['auto', 'direct', 'home', 'aws'].includes(p.conn)) p.conn = 'auto';
   p.font = clamp(Number(p.font) || 30, FONT_MIN, FONT_MAX);
   p.name = (p.name || '').slice(0, 32);
   p.room = (p.room || '').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 64);
@@ -104,6 +108,25 @@ function loadProfile() {
   // Stable per-phone id: keeps a caller from ringing their own phone.
   if (!p.device) p.device = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random())).replace(/-/g, '').slice(0, 12);
   return p;
+}
+
+/**
+ * What to hand RTCPeerConnection for the chosen connection mode. Behind the
+ * Great Firewall one route may get through when another does not: direct only,
+ * relay via the home server, relay via the cloud server, or all of them (auto).
+ */
+function iceConfig() {
+  const o = state.iceOptions;
+  if (!o) return { iceServers: state.iceServers };
+  const stun = [...(o.stun || [])];
+  const host = o.home?.urls?.[0]?.match(/^turns?:([^:?]+)/)?.[1];
+  if (host) stun.push(`stun:${host}:3478`);
+  const servers = stun.length ? [{ urls: stun }] : [];
+  const mode = profile.conn;
+  if (mode === 'direct') return { iceServers: servers, iceTransportPolicy: 'all' };
+  if (mode === 'home' && o.home) return { iceServers: [o.home], iceTransportPolicy: 'relay' };
+  if (mode === 'aws' && o.aws) return { iceServers: [o.aws], iceTransportPolicy: 'relay' };
+  return { iceServers: [...servers, ...[o.home, o.aws].filter(Boolean)], iceTransportPolicy: 'all' };
 }
 
 function saveProfile() {
@@ -155,6 +178,7 @@ function fillForm() {
   f.room.value = profile.room || '';
   f.lang.value = profile.lang;
   f.ui.value = profile.ui;
+  f.conn.value = profile.conn;
   f.simple.checked = !!profile.simple;
 }
 
@@ -500,6 +524,7 @@ function handleMessage(msg) {
     case 'joined':
       state.me = msg.id;
       state.iceServers = msg.iceServers || [];
+      state.iceOptions = msg.iceOptions || null;
       state.stt = msg.stt;
       state.sttProviders = msg.sttProviders || [];
       captions.setSelf(msg.id);
@@ -573,7 +598,7 @@ function addPeer(info, polite) {
   entry.call = new Call({
     polite,
     initiator: polite, // the newcomer (polite) opens each pair's negotiation
-    iceServers: state.iceServers,
+    iceServers: iceConfig(),
     localStream: state.localStream,
     maxVideoKbps: videoKbpsFor(state.peers.size + 1),
     sendSignal: (data) => state.signaling?.send({ type: 'signal', to: info.id, data }),
@@ -726,6 +751,7 @@ ui.form.addEventListener('submit', (e) => {
   profile.room = String(fd.get('room') || '').trim().toLowerCase();
   profile.lang = String(fd.get('lang'));
   profile.ui = String(fd.get('ui'));
+  profile.conn = String(fd.get('conn') || 'auto');
   profile.simple = fd.get('simple') === 'on';
   saveProfile();
   T = applyI18n(profile.ui);
@@ -883,6 +909,12 @@ function openSettings() {
   ui.selProvider.append(off);
   ui.selProvider.value = profile.stt === 'off' || state.sttProviders.includes(profile.stt) ? profile.stt : '';
   ui.selLang.value = profile.lang;
+  // Only offer the relays this server actually has.
+  for (const o of ui.selConn.options) {
+    if (o.value === 'home' || o.value === 'aws') o.disabled = !!state.iceOptions && !state.iceOptions[o.value];
+  }
+  ui.selConn.value = profile.conn;
+  ui.connHint.textContent = T.connHint;
   ui.settingsPanel.classList.remove('hidden');
 }
 
@@ -897,6 +929,12 @@ ui.selProvider.addEventListener('change', () => {
   profile.stt = ui.selProvider.value;
   saveProfile();
   state.signaling?.send({ type: 'update', stt: profile.stt });
+});
+
+ui.selConn.addEventListener('change', () => {
+  profile.conn = ui.selConn.value;
+  saveProfile();
+  for (const e of state.peers.values()) e.call.setIce(iceConfig());
 });
 
 ui.selLang.addEventListener('change', () => {

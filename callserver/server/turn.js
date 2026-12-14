@@ -24,3 +24,16 @@ export function buildIceServers(cfg, label) {
   }
   return servers;
 }
+
+/**
+ * Each relay the page can pick from (its "connection" setting), by name:
+ * `home` is a coturn at the family's home (HOME_TURN_*), `aws` the server's own
+ * TURN_URLS. Behind the Great Firewall one may get through when the other does not.
+ */
+export function buildIceOptions(cfg, label) {
+  const one = (urls, secret) =>
+    urls.length && secret ? { urls, ...turnCredentials(secret, cfg.turnTtlSec, label) } : null;
+  const aws = cfg.turnSecret ? one(cfg.turnUrls, cfg.turnSecret)
+    : cfg.turnUser && cfg.turnUrls.length ? { urls: cfg.turnUrls, username: cfg.turnUser, credential: cfg.turnPass } : null;
+  return { stun: cfg.stunUrls, home: one(cfg.homeTurnUrls, cfg.homeTurnSecret), aws };
+}
